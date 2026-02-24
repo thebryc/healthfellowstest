@@ -1,0 +1,574 @@
+import { useState, useEffect, useRef } from "react";
+
+// ─── Constants ────────────────────────────────────────────────────────────────
+const APP_TITLE = "Patricia Saidu Memorial Health Fellows Scholarship";
+const KEYS = {
+  applicants: "psm2:applicants",
+  reviews: "psm2:reviews",
+  reviewers: "psm2:reviewers",
+};
+
+const DEFAULT_REVIEWERS = [
+  { id: "admin", name: "Admin", password: "admin2025", role: "admin" },
+  { id: "reviewer1", name: "Reviewer 1", password: "review2025", role: "reviewer" },
+  { id: "reviewer2", name: "Reviewer 2", password: "review2025", role: "reviewer" },
+];
+
+// CSV column → app field mapping
+const CSV_MAP = {
+  "BRYC ID": "brycId",
+  "Cell Phone": "phone",
+  "Email": "email",
+  "Instagram Handle": "instagram",
+  "High School Name": "highSchool",
+  "High School Graduation Year": "hsGradYear",
+  "College Fellows & Alumni ONLY: College Name (if you earned degrees from more than one institution, please list them all here)": "collegeName",
+  "College Fellows & Alumni ONLY: College Graduation Year (if you earned degrees from more than one institution, please list each graduation year here)": "collegeGradYear",
+  "College Fellows & Alumni ONLY: Undergraduate Major and Minor (e.g., biology major and chemistry minor)": "collegeMajor",
+  "Are you planning to attend medical school?": "medSchool",
+  "If you aren't planning to attend medical school, what health-related career (including healthcare data and administration) do you intend to pursue?": "altCareer",
+  "Describe your career aspirations": "essay",
+};
+
+// ─── Storage ──────────────────────────────────────────────────────────────────
+async function storageGet(key) {
+  try { const r = await window.storage.get(key, true); return r ? JSON.parse(r.value) : null; }
+  catch { return null; }
+}
+async function storageSet(key, value) {
+  try { await window.storage.set(key, JSON.stringify(value), true); }
+  catch (e) { console.error(e); }
+}
+
+// ─── CSV Parser ───────────────────────────────────────────────────────────────
+function parseCSV(text) {
+  const lines = text.trim().split(/\r?\n/);
+  if (lines.length < 2) return { headers: [], rows: [], error: "CSV appears empty." };
+  function parseLine(line) {
+    const result = []; let cur = "", inQuote = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') { if (inQuote && line[i+1] === '"') { cur += '"'; i++; } else inQuote = !inQuote; }
+      else if (ch === ',' && !inQuote) { result.push(cur.trim()); cur = ""; }
+      else cur += ch;
+    }
+    result.push(cur.trim()); return result;
+  }
+  const headers = parseLine(lines[0]);
+  const rows = lines.slice(1).filter(l => l.trim()).map(l => {
+    const vals = parseLine(l); const obj = {};
+    headers.forEach((h, i) => { obj[h] = vals[i] || ""; }); return obj;
+  });
+  return { headers, rows, error: null };
+}
+
+function rowToApplicant(row) {
+  const a = { id: Date.now().toString() + Math.random().toString(36).slice(2), photoUrl: "", resumeUrl: "" };
+  Object.entries(CSV_MAP).forEach(([col, field]) => { a[field] = row[col] || ""; });
+  return a;
+}
+
+// ─── Icons ────────────────────────────────────────────────────────────────────
+const Icon = ({ name, size = 16 }) => {
+  const d = {
+    logout: <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>,
+    star: <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>,
+    starEmpty: <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>,
+    check: <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="20 6 9 17 4 12"/></svg>,
+    trash: <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>,
+    upload: <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="16 16 12 12 8 16"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/></svg>,
+    link: <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>,
+    eye: <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>,
+  };
+  return d[name] || null;
+};
+
+// ─── Star Rating ──────────────────────────────────────────────────────────────
+function StarRating({ value, onChange, readonly = false }) {
+  const [hover, setHover] = useState(0);
+  const labels = ["","Poor","Fair","Good","Strong","Exceptional"];
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+      {[1,2,3,4,5].map(n => (
+        <button key={n} onClick={() => !readonly && onChange(n)}
+          onMouseEnter={() => !readonly && setHover(n)} onMouseLeave={() => !readonly && setHover(0)}
+          style={{ background: "none", border: "none", cursor: readonly ? "default" : "pointer", padding: 2, color: n <= (hover || value) ? "#D4AF37" : "#2a2a3a", transition: "color 0.12s" }}>
+          {n <= (hover || value) ? <Icon name="star" size={22}/> : <Icon name="starEmpty" size={22}/>}
+        </button>
+      ))}
+      {value > 0 && <span style={{ color: "#888", fontSize: 12, marginLeft: 6 }}>{labels[value]}</span>}
+    </div>
+  );
+}
+
+const Field = ({ label, value }) => value ? (
+  <div style={{ marginBottom: 10 }}>
+    <div style={{ color: "#555", fontSize: 10, letterSpacing: 1, textTransform: "uppercase", marginBottom: 3 }}>{label}</div>
+    <div style={{ color: "#ccc", fontSize: 13 }}>{value}</div>
+  </div>
+) : null;
+
+// ─── Login ────────────────────────────────────────────────────────────────────
+function LoginScreen({ reviewers, onLogin }) {
+  const [selected, setSelected] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const handleLogin = () => {
+    setLoading(true);
+    setTimeout(() => {
+      const r = reviewers.find(r => r.id === selected && r.password === password);
+      if (r) onLogin(r); else { setError("Incorrect password. Please try again."); setLoading(false); }
+    }, 350);
+  };
+  return (
+    <div style={{ minHeight: "100vh", background: "#080810", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "Georgia, serif" }}>
+      <div style={{ width: 400, padding: "44px 36px", background: "#0e0e1a", border: "1px solid #1e1e30", borderRadius: 16, boxShadow: "0 32px 64px rgba(0,0,0,.7)" }}>
+        <div style={{ textAlign: "center", marginBottom: 32 }}>
+          <div style={{ width: 52, height: 52, borderRadius: "50%", background: "linear-gradient(135deg,#D4AF37,#8B6914)", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 14px", fontSize: 22 }}>✦</div>
+          <h1 style={{ color: "#f0e6c8", margin: "0 0 6px", fontSize: 17, fontWeight: 400, lineHeight: 1.4 }}>{APP_TITLE}</h1>
+          <p style={{ color: "#555", margin: "8px 0 0", fontSize: 11, letterSpacing: 1 }}>BATON ROUGE YOUTH COALITION · REVIEW PORTAL</p>
+        </div>
+        <div style={{ marginBottom: 16 }}>
+          <label style={{ display: "block", color: "#666", fontSize: 10, letterSpacing: 1, marginBottom: 6, textTransform: "uppercase" }}>Select Reviewer</label>
+          <select value={selected} onChange={e => { setSelected(e.target.value); setError(""); }}
+            style={{ width: "100%", padding: "11px 12px", background: "#14141f", border: "1px solid #2a2a3a", borderRadius: 8, color: "#ccc", fontSize: 13, outline: "none", appearance: "none" }}>
+            <option value="">— Choose your name —</option>
+            {reviewers.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+          </select>
+        </div>
+        <div style={{ marginBottom: 22 }}>
+          <label style={{ display: "block", color: "#666", fontSize: 10, letterSpacing: 1, marginBottom: 6, textTransform: "uppercase" }}>Password</label>
+          <input type="password" value={password} placeholder="Enter your password"
+            onChange={e => { setPassword(e.target.value); setError(""); }} onKeyDown={e => e.key === "Enter" && handleLogin()}
+            style={{ width: "100%", padding: "11px 12px", background: "#14141f", border: `1px solid ${error ? "#c0392b" : "#2a2a3a"}`, borderRadius: 8, color: "#ccc", fontSize: 13, outline: "none", boxSizing: "border-box" }} />
+          {error && <p style={{ color: "#c0392b", fontSize: 11, margin: "5px 0 0" }}>{error}</p>}
+        </div>
+        <button onClick={handleLogin} disabled={!selected || !password || loading}
+          style={{ width: "100%", padding: 13, background: selected && password ? "linear-gradient(135deg,#D4AF37,#B8941F)" : "#1e1e2e", border: "none", borderRadius: 8, color: selected && password ? "#080810" : "#444", fontSize: 13, fontWeight: 600, cursor: selected && password ? "pointer" : "not-allowed", letterSpacing: .5 }}>
+          {loading ? "Signing in…" : "Sign In"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ─── CSV Import Modal ─────────────────────────────────────────────────────────
+function CSVImportModal({ onClose, onImport, existingIds }) {
+  const fileRef = useRef();
+  const [preview, setPreview] = useState(null);
+  const [error, setError] = useState("");
+  const [importing, setImporting] = useState(false);
+
+  const handleFile = (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const { headers, rows, error: parseErr } = parseCSV(ev.target.result);
+      if (parseErr) { setError(parseErr); return; }
+      if (!headers.includes("BRYC ID")) { setError('Missing required column: "BRYC ID"'); return; }
+      const mapped = rows.map(r => rowToApplicant(r)).filter(a => a.brycId);
+      const dupes = mapped.filter(a => existingIds.includes(a.brycId));
+      setError(""); setPreview({ rows: mapped, dupes, total: mapped.length });
+    };
+    reader.readAsText(file);
+  };
+
+  const handleImport = async () => {
+    if (!preview) return; setImporting(true); onImport(preview.rows); setImporting(false); onClose();
+  };
+
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.8)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100 }}>
+      <div style={{ width: 520, background: "#0e0e1a", border: "1px solid #2a2a3a", borderRadius: 14, padding: "30px 30px 26px", boxShadow: "0 40px 80px rgba(0,0,0,.8)" }}>
+        <h2 style={{ color: "#f0e6c8", margin: "0 0 6px", fontSize: 16, fontWeight: 400 }}>Import Applicants from CSV</h2>
+        <p style={{ color: "#555", fontSize: 12, margin: "0 0 22px", lineHeight: 1.6 }}>Export your Google Sheet as a CSV and upload it here. All applicants will be imported at once. You can add Drive links for headshots and résumés afterward.</p>
+        <div onClick={() => fileRef.current.click()}
+          style={{ border: "2px dashed #2a2a3a", borderRadius: 10, padding: "28px 20px", textAlign: "center", cursor: "pointer", marginBottom: 18, transition: "border-color .2s" }}
+          onMouseEnter={e => e.currentTarget.style.borderColor = "#D4AF37"}
+          onMouseLeave={e => e.currentTarget.style.borderColor = "#2a2a3a"}>
+          <div style={{ color: "#D4AF37", marginBottom: 8 }}><Icon name="upload" size={26}/></div>
+          <div style={{ color: "#888", fontSize: 13 }}>Click to choose a .csv file</div>
+          <div style={{ color: "#444", fontSize: 11, marginTop: 4 }}>In Google Sheets: File → Download → Comma Separated Values (.csv)</div>
+          <input ref={fileRef} type="file" accept=".csv" onChange={handleFile} style={{ display: "none" }} />
+        </div>
+        {error && <div style={{ background: "#1a0a0a", border: "1px solid #5a1a1a", borderRadius: 8, padding: "10px 14px", color: "#e07070", fontSize: 12, marginBottom: 14 }}>{error}</div>}
+        {preview && (
+          <div style={{ background: "#141420", borderRadius: 10, padding: "14px 16px", marginBottom: 18 }}>
+            <div style={{ color: "#f0e6c8", fontSize: 13, marginBottom: 8 }}>
+              <strong style={{ color: "#D4AF37" }}>{preview.total - preview.dupes.length}</strong> applicant{preview.total - preview.dupes.length !== 1 ? "s" : ""} ready to import
+              {preview.dupes.length > 0 && <span style={{ color: "#e0a070", marginLeft: 8 }}>({preview.dupes.length} duplicate ID{preview.dupes.length > 1 ? "s" : ""} will be skipped)</span>}
+            </div>
+            <div style={{ maxHeight: 130, overflowY: "auto" }}>
+              {preview.rows.map(a => (
+                <div key={a.id} style={{ color: "#666", fontSize: 11, padding: "3px 0", borderBottom: "1px solid #1e1e2e" }}>
+                  <span style={{ color: existingIds.includes(a.brycId) ? "#5a3a1a" : "#D4AF37", fontFamily: "monospace" }}>{a.brycId}</span>
+                  {existingIds.includes(a.brycId) && <span style={{ color: "#5a3a1a" }}> (skip)</span>}
+                  {a.highSchool ? ` · ${a.highSchool}` : ""}{a.collegeName ? ` · ${a.collegeName}` : ""}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        <div style={{ display: "flex", gap: 10 }}>
+          <button onClick={handleImport} disabled={!preview || (preview.total - preview.dupes.length) === 0 || importing}
+            style={{ padding: "10px 22px", background: preview && (preview.total - preview.dupes.length) > 0 ? "linear-gradient(135deg,#D4AF37,#B8941F)" : "#1e1e2e", border: "none", borderRadius: 8, color: preview && (preview.total - preview.dupes.length) > 0 ? "#080810" : "#444", fontSize: 13, fontWeight: 600, cursor: preview && (preview.total - preview.dupes.length) > 0 ? "pointer" : "not-allowed" }}>
+            {importing ? "Importing…" : `Import ${preview ? preview.total - preview.dupes.length : ""} Applicants`}
+          </button>
+          <button onClick={onClose} style={{ padding: "10px 18px", background: "none", border: "1px solid #2a2a3a", borderRadius: 8, color: "#888", fontSize: 13, cursor: "pointer" }}>Cancel</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Drive Links Modal ────────────────────────────────────────────────────────
+function DriveLinksModal({ applicant, onClose, onSave }) {
+  const [photoUrl, setPhotoUrl] = useState(applicant.photoUrl || "");
+  const [resumeUrl, setResumeUrl] = useState(applicant.resumeUrl || "");
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.8)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100 }}>
+      <div style={{ width: 480, background: "#0e0e1a", border: "1px solid #2a2a3a", borderRadius: 14, padding: "26px 26px 22px" }}>
+        <h2 style={{ color: "#f0e6c8", margin: "0 0 4px", fontSize: 15, fontWeight: 400 }}>
+          Drive Links — <span style={{ color: "#D4AF37", fontFamily: "monospace" }}>{applicant.brycId}</span>
+        </h2>
+        <p style={{ color: "#555", fontSize: 12, margin: "0 0 20px" }}>Paste shareable "Anyone with the link" URLs from Google Drive.</p>
+        {[["Headshot URL", photoUrl, setPhotoUrl], ["Résumé URL", resumeUrl, setResumeUrl]].map(([label, val, set]) => (
+          <div key={label} style={{ marginBottom: 14 }}>
+            <label style={{ display: "block", color: "#666", fontSize: 10, letterSpacing: 1, marginBottom: 5, textTransform: "uppercase" }}>{label}</label>
+            <input value={val} onChange={e => set(e.target.value)} placeholder="https://drive.google.com/file/d/..."
+              style={{ width: "100%", padding: "10px 12px", background: "#14141f", border: "1px solid #2a2a3a", borderRadius: 7, color: "#ccc", fontSize: 12, outline: "none", boxSizing: "border-box" }} />
+          </div>
+        ))}
+        <div style={{ display: "flex", gap: 10, marginTop: 6 }}>
+          <button onClick={() => onSave(applicant.id, photoUrl, resumeUrl)}
+            style={{ padding: "10px 22px", background: "linear-gradient(135deg,#D4AF37,#B8941F)", border: "none", borderRadius: 8, color: "#080810", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>Save Links</button>
+          <button onClick={onClose} style={{ padding: "10px 18px", background: "none", border: "1px solid #2a2a3a", borderRadius: 8, color: "#888", fontSize: 13, cursor: "pointer" }}>Cancel</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Admin Panel ──────────────────────────────────────────────────────────────
+function AdminPanel({ applicants, setApplicants, reviews, reviewers, setReviewers, onLogout }) {
+  const [view, setView] = useState("applicants");
+  const [showImport, setShowImport] = useState(false);
+  const [linkModal, setLinkModal] = useState(null);
+  const [newReviewer, setNewReviewer] = useState({ name: "", password: "" });
+
+  const existingIds = applicants.map(a => a.brycId);
+
+  const handleImport = async (rows) => {
+    const newRows = rows.filter(r => !existingIds.includes(r.brycId));
+    const updated = [...applicants, ...newRows];
+    setApplicants(updated); await storageSet(KEYS.applicants, updated);
+  };
+
+  const handleSaveLinks = async (id, photoUrl, resumeUrl) => {
+    const updated = applicants.map(a => a.id === id ? { ...a, photoUrl, resumeUrl } : a);
+    setApplicants(updated); await storageSet(KEYS.applicants, updated); setLinkModal(null);
+  };
+
+  const handleDelete = async (id) => {
+    if (!confirm("Remove this applicant? This cannot be undone.")) return;
+    const updated = applicants.filter(a => a.id !== id);
+    setApplicants(updated); await storageSet(KEYS.applicants, updated);
+  };
+
+  const handleAddReviewer = async () => {
+    if (!newReviewer.name || !newReviewer.password) return;
+    const updated = [...reviewers, { id: "r_" + Date.now(), ...newReviewer, role: "reviewer" }];
+    setReviewers(updated); await storageSet(KEYS.reviewers, updated); setNewReviewer({ name: "", password: "" });
+  };
+
+  const scoreMap = {};
+  reviewers.filter(r => r.role === "reviewer").forEach(r => {
+    applicants.forEach(a => {
+      const rev = reviews[`${r.id}:${a.id}`];
+      if (rev) { if (!scoreMap[a.id]) scoreMap[a.id] = { total: 0, count: 0 }; scoreMap[a.id].total += rev.score; scoreMap[a.id].count++; }
+    });
+  });
+
+  return (
+    <div style={{ minHeight: "100vh", background: "#080810", fontFamily: "Georgia, serif" }}>
+      {showImport && <CSVImportModal onClose={() => setShowImport(false)} onImport={handleImport} existingIds={existingIds} />}
+      {linkModal && <DriveLinksModal applicant={linkModal} onClose={() => setLinkModal(null)} onSave={handleSaveLinks} />}
+
+      <div style={{ background: "#0c0c18", borderBottom: "1px solid #1a1a28", height: 56, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 28px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 20 }}>
+          <span style={{ color: "#D4AF37", fontSize: 16 }}>✦</span>
+          <span style={{ color: "#f0e6c8", fontSize: 13 }}>Patricia Saidu Memorial Scholarship — Admin</span>
+          <div style={{ display: "flex", gap: 3 }}>
+            {["applicants","results","reviewers"].map(t => (
+              <button key={t} onClick={() => setView(t)} style={{ padding: "5px 14px", background: view === t ? "#D4AF37" : "none", border: "none", borderRadius: 6, color: view === t ? "#080810" : "#666", fontSize: 11, cursor: "pointer", textTransform: "capitalize", letterSpacing: .5 }}>{t}</button>
+            ))}
+          </div>
+        </div>
+        <button onClick={onLogout} style={{ display: "flex", alignItems: "center", gap: 5, background: "none", border: "1px solid #1e1e2e", borderRadius: 6, color: "#555", padding: "5px 10px", cursor: "pointer", fontSize: 11 }}>
+          <Icon name="logout" size={13}/> Sign Out
+        </button>
+      </div>
+
+      <div style={{ maxWidth: 880, margin: "0 auto", padding: "28px 24px" }}>
+
+        {view === "applicants" && (
+          <>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 22 }}>
+              <h2 style={{ color: "#f0e6c8", margin: 0, fontSize: 17, fontWeight: 400 }}>Applicants <span style={{ color: "#444", fontSize: 13 }}>({applicants.length})</span></h2>
+              <button onClick={() => setShowImport(true)} style={{ display: "flex", alignItems: "center", gap: 7, background: "linear-gradient(135deg,#D4AF37,#B8941F)", border: "none", borderRadius: 8, color: "#080810", padding: "9px 16px", cursor: "pointer", fontSize: 12, fontWeight: 600 }}>
+                <Icon name="upload" size={14}/> Import CSV
+              </button>
+            </div>
+            {applicants.length === 0 ? (
+              <div style={{ textAlign: "center", color: "#333", padding: "60px 0" }}>
+                <div style={{ fontSize: 36, marginBottom: 12, color: "#D4AF37" }}>✦</div>
+                <p style={{ fontSize: 13 }}>No applicants yet. Click "Import CSV" to get started.</p>
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+                {applicants.map((a) => {
+                  const sm = scoreMap[a.id];
+                  const avg = sm ? (sm.total / sm.count).toFixed(1) : null;
+                  const hasLinks = a.photoUrl && a.resumeUrl;
+                  return (
+                    <div key={a.id} style={{ background: "#0e0e1a", border: "1px solid #1a1a28", borderRadius: 10, padding: "14px 18px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0 }}>
+                        <span style={{ color: "#D4AF37", fontFamily: "monospace", fontSize: 13, flexShrink: 0 }}>{a.brycId}</span>
+                        <span style={{ color: "#555", fontSize: 11 }}>{[a.highSchool, a.collegeName, a.collegeMajor].filter(Boolean).join(" · ")}</span>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 9, flexShrink: 0 }}>
+                        {avg && <span style={{ color: "#D4AF37", fontSize: 12 }}>{avg}/5 <span style={{ color: "#444" }}>({sm.count})</span></span>}
+                        <button onClick={() => setLinkModal(a)}
+                          style={{ display: "flex", alignItems: "center", gap: 5, padding: "5px 10px", background: hasLinks ? "#0a1a0a" : "#1a1a0a", border: `1px solid ${hasLinks ? "#1a4a1a" : "#3a2a0a"}`, borderRadius: 6, color: hasLinks ? "#4a9a4a" : "#8a6a2a", cursor: "pointer", fontSize: 11 }}>
+                          <Icon name="link" size={12}/>{hasLinks ? "Links ✓" : "Add Links"}
+                        </button>
+                        <button onClick={() => handleDelete(a.id)} style={{ background: "none", border: "none", color: "#333", cursor: "pointer", padding: 3 }}><Icon name="trash" size={14}/></button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+
+        {view === "results" && (
+          <>
+            <h2 style={{ color: "#f0e6c8", margin: "0 0 22px", fontSize: 17, fontWeight: 400 }}>Review Results</h2>
+            {applicants.length === 0 ? <p style={{ color: "#444", fontSize: 13 }}>No applicants yet.</p> : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                {applicants
+                  .map(a => ({ ...a, avg: scoreMap[a.id] ? scoreMap[a.id].total / scoreMap[a.id].count : 0, cnt: scoreMap[a.id]?.count || 0 }))
+                  .sort((a, b) => b.avg - a.avg)
+                  .map((a, rank) => {
+                    const rScores = reviewers.filter(r => r.role === "reviewer").map(r => ({ name: r.name, data: reviews[`${r.id}:${a.id}`] || null }));
+                    return (
+                      <div key={a.id} style={{ background: "#0e0e1a", border: "1px solid #1a1a28", borderRadius: 12, padding: "20px 22px" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12 }}>
+                          <div>
+                            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                              <span style={{ color: "#555", fontSize: 11 }}>#{rank + 1}</span>
+                              <span style={{ color: "#D4AF37", fontFamily: "monospace", fontSize: 14 }}>{a.brycId}</span>
+                            </div>
+                            <div style={{ color: "#444", fontSize: 11, marginTop: 3 }}>{[a.highSchool, a.collegeName].filter(Boolean).join(" · ")}</div>
+                          </div>
+                          {a.cnt > 0 && <div style={{ textAlign: "right" }}>
+                            <div style={{ color: "#D4AF37", fontSize: 22, fontWeight: 600 }}>{a.avg.toFixed(1)}</div>
+                            <div style={{ color: "#444", fontSize: 10 }}>{a.cnt} review{a.cnt > 1 ? "s" : ""}</div>
+                          </div>}
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+                          {rScores.map(({ name, data }) => (
+                            <div key={name} style={{ background: "#141420", borderRadius: 8, padding: "10px 13px" }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: data?.comment ? 6 : 0 }}>
+                                <span style={{ color: "#666", fontSize: 11 }}>{name}</span>
+                                {data ? <StarRating value={data.score} readonly /> : <span style={{ color: "#333", fontSize: 11, fontStyle: "italic" }}>Not reviewed</span>}
+                              </div>
+                              {data?.comment && <p style={{ color: "#999", fontSize: 12, margin: 0, lineHeight: 1.6 }}>{data.comment}</p>}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </>
+        )}
+
+        {view === "reviewers" && (
+          <>
+            <h2 style={{ color: "#f0e6c8", margin: "0 0 6px", fontSize: 17, fontWeight: 400 }}>Manage Reviewers</h2>
+            <p style={{ color: "#555", fontSize: 12, margin: "0 0 20px" }}>Share each reviewer's name and password privately.</p>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 26 }}>
+              {reviewers.filter(r => r.role === "reviewer").map(r => {
+                const done = applicants.filter(a => reviews[`${r.id}:${a.id}`]).length;
+                return (
+                  <div key={r.id} style={{ background: "#0e0e1a", border: "1px solid #1a1a28", borderRadius: 10, padding: "13px 17px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <div>
+                      <div style={{ color: "#f0e6c8", fontSize: 13 }}>{r.name}</div>
+                      <div style={{ color: "#444", fontSize: 11, marginTop: 2 }}>Password: <span style={{ fontFamily: "monospace", color: "#777" }}>{r.password}</span></div>
+                    </div>
+                    <span style={{ color: "#555", fontSize: 11 }}>{done}/{applicants.length} reviewed</span>
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{ background: "#0e0e1a", border: "1px solid #1a1a28", borderRadius: 12, padding: "20px 20px 16px" }}>
+              <h3 style={{ color: "#D4AF37", margin: "0 0 14px", fontSize: 13, fontWeight: 400 }}>Add Reviewer</h3>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 14px", marginBottom: 12 }}>
+                {[["Name","name","Committee Member Name"],["Password","password","Set a password"]].map(([label,field,ph]) => (
+                  <div key={field}>
+                    <label style={{ display: "block", color: "#666", fontSize: 10, letterSpacing: 1, marginBottom: 5, textTransform: "uppercase" }}>{label}</label>
+                    <input value={newReviewer[field]} onChange={e => setNewReviewer(r => ({ ...r, [field]: e.target.value }))} placeholder={ph}
+                      style={{ width: "100%", padding: "9px 11px", background: "#14141f", border: "1px solid #2a2a3a", borderRadius: 7, color: "#ccc", fontSize: 12, outline: "none", boxSizing: "border-box" }} />
+                  </div>
+                ))}
+              </div>
+              <button onClick={handleAddReviewer} disabled={!newReviewer.name || !newReviewer.password}
+                style={{ padding: "9px 20px", background: newReviewer.name && newReviewer.password ? "linear-gradient(135deg,#D4AF37,#B8941F)" : "#1e1e2e", border: "none", borderRadius: 8, color: newReviewer.name && newReviewer.password ? "#080810" : "#444", fontSize: 12, fontWeight: 600, cursor: newReviewer.name && newReviewer.password ? "pointer" : "not-allowed" }}>
+                Add Reviewer
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Reviewer Panel ───────────────────────────────────────────────────────────
+function ReviewerPanel({ applicants, reviews, setReviews, currentUser, onLogout }) {
+  const [selected, setSelected] = useState(null);
+  const [score, setScore] = useState(0);
+  const [comment, setComment] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  const select = (a) => {
+    setSelected(a);
+    const ex = reviews[`${currentUser.id}:${a.id}`];
+    setScore(ex?.score || 0); setComment(ex?.comment || ""); setSaved(false);
+  };
+
+  const saveReview = async () => {
+    if (!selected || score === 0) return; setSaving(true);
+    const key = `${currentUser.id}:${selected.id}`;
+    const updated = { ...reviews, [key]: { score, comment, savedAt: new Date().toISOString() } };
+    setReviews(updated); await storageSet(KEYS.reviews, updated); setSaving(false); setSaved(true);
+  };
+
+  const done = applicants.filter(a => reviews[`${currentUser.id}:${a.id}`]).length;
+
+  return (
+    <div style={{ minHeight: "100vh", background: "#080810", fontFamily: "Georgia, serif", display: "flex", flexDirection: "column" }}>
+      <div style={{ background: "#0c0c18", borderBottom: "1px solid #1a1a28", height: 52, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 22px", flexShrink: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <span style={{ color: "#D4AF37", fontSize: 15 }}>✦</span>
+          <span style={{ color: "#f0e6c8", fontSize: 13 }}>Patricia Saidu Memorial Scholarship</span>
+          <span style={{ color: "#333" }}>·</span>
+          <span style={{ color: "#666", fontSize: 12 }}>{currentUser.name}</span>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <span style={{ color: "#444", fontSize: 11 }}>{done}/{applicants.length} reviewed</span>
+          <button onClick={onLogout} style={{ display: "flex", alignItems: "center", gap: 5, background: "none", border: "1px solid #1e1e2e", borderRadius: 6, color: "#555", padding: "5px 10px", cursor: "pointer", fontSize: 11 }}>
+            <Icon name="logout" size={13}/> Sign Out
+          </button>
+        </div>
+      </div>
+      <div style={{ display: "flex", flex: 1, overflow: "hidden" }}>
+        <div style={{ width: 210, borderRight: "1px solid #1a1a28", overflowY: "auto", flexShrink: 0 }}>
+          {applicants.length === 0 && <p style={{ color: "#333", fontSize: 11, padding: 16 }}>No applicants yet.</p>}
+          {applicants.map((a, i) => {
+            const hasReview = !!reviews[`${currentUser.id}:${a.id}`];
+            const isSel = selected?.id === a.id;
+            return (
+              <button key={a.id} onClick={() => select(a)} style={{ width: "100%", padding: "12px 14px", background: isSel ? "#0e0e1a" : "none", border: "none", borderLeft: `3px solid ${isSel ? "#D4AF37" : "transparent"}`, cursor: "pointer", textAlign: "left", display: "flex", alignItems: "center", gap: 10 }}>
+                <div style={{ width: 22, height: 22, borderRadius: "50%", background: hasReview ? "#D4AF37" : "#14141f", border: `1px solid ${hasReview ? "#D4AF37" : "#2a2a3a"}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                  {hasReview ? <Icon name="check" size={11}/> : <span style={{ color: "#444", fontSize: 9 }}>{i+1}</span>}
+                </div>
+                <span style={{ color: isSel ? "#f0e6c8" : "#888", fontSize: 12, fontFamily: "monospace" }}>{a.brycId}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div style={{ flex: 1, overflowY: "auto", padding: "26px 30px" }}>
+          {!selected ? (
+            <div style={{ textAlign: "center", paddingTop: 80 }}>
+              <div style={{ fontSize: 36, marginBottom: 12, color: "#1a1a2a" }}>✦</div>
+              <p style={{ fontSize: 13, color: "#333" }}>Select an applicant from the sidebar to begin</p>
+            </div>
+          ) : (
+            <div style={{ maxWidth: 680, margin: "0 auto" }}>
+              <div style={{ background: "#0e0e1a", border: "1px solid #1a1a28", borderRadius: 12, padding: "20px 22px", marginBottom: 18 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+                  <h2 style={{ color: "#D4AF37", fontFamily: "monospace", fontSize: 18, margin: 0, fontWeight: 400 }}>{selected.brycId}</h2>
+                  <div style={{ display: "flex", gap: 7 }}>
+                    {selected.photoUrl && <a href={selected.photoUrl} target="_blank" rel="noreferrer" style={{ display: "flex", alignItems: "center", gap: 5, padding: "5px 11px", background: "#14141f", border: "1px solid #2a2a3a", borderRadius: 7, color: "#D4AF37", fontSize: 11, textDecoration: "none" }}><Icon name="eye" size={12}/> Headshot</a>}
+                    {selected.resumeUrl && <a href={selected.resumeUrl} target="_blank" rel="noreferrer" style={{ display: "flex", alignItems: "center", gap: 5, padding: "5px 11px", background: "#14141f", border: "1px solid #2a2a3a", borderRadius: 7, color: "#D4AF37", fontSize: 11, textDecoration: "none" }}><Icon name="link" size={12}/> Résumé</a>}
+                  </div>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 22px" }}>
+                  <Field label="High School" value={selected.highSchool} />
+                  <Field label="HS Grad Year" value={selected.hsGradYear} />
+                  <Field label="College" value={selected.collegeName} />
+                  <Field label="College Grad Year" value={selected.collegeGradYear} />
+                  <Field label="Major / Minor" value={selected.collegeMajor} />
+                  <Field label="Medical School?" value={selected.medSchool} />
+                  {selected.altCareer && <div style={{ gridColumn: "span 2" }}><Field label="Intended Health Career" value={selected.altCareer} /></div>}
+                </div>
+              </div>
+              <div style={{ background: "#0e0e1a", border: "1px solid #1a1a28", borderRadius: 12, padding: "20px 22px", marginBottom: 18 }}>
+                <div style={{ color: "#555", fontSize: 10, letterSpacing: 1, textTransform: "uppercase", marginBottom: 12 }}>Career Aspirations Essay</div>
+                <p style={{ color: "#ccc", fontSize: 13, lineHeight: 1.9, margin: 0, whiteSpace: "pre-wrap" }}>{selected.essay}</p>
+              </div>
+              <div style={{ background: "#0e0e1a", border: "1px solid #2a2a3a", borderRadius: 12, padding: "20px 22px" }}>
+                <div style={{ color: "#D4AF37", fontSize: 12, letterSpacing: .5, marginBottom: 16 }}>Your Review</div>
+                <div style={{ marginBottom: 16 }}>
+                  <div style={{ color: "#555", fontSize: 10, letterSpacing: 1, textTransform: "uppercase", marginBottom: 10 }}>Essay Score</div>
+                  <StarRating value={score} onChange={v => { setScore(v); setSaved(false); }} />
+                </div>
+                <div style={{ marginBottom: 16 }}>
+                  <div style={{ color: "#555", fontSize: 10, letterSpacing: 1, textTransform: "uppercase", marginBottom: 8 }}>Comments (optional)</div>
+                  <textarea value={comment} onChange={e => { setComment(e.target.value); setSaved(false); }} placeholder="Notes for the committee…" rows={4}
+                    style={{ width: "100%", padding: "10px 12px", background: "#14141f", border: "1px solid #2a2a3a", borderRadius: 8, color: "#ccc", fontSize: 12, outline: "none", resize: "vertical", boxSizing: "border-box", fontFamily: "Georgia, serif", lineHeight: 1.6 }} />
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                  <button onClick={saveReview} disabled={score === 0 || saving}
+                    style={{ padding: "10px 26px", background: score > 0 ? "linear-gradient(135deg,#D4AF37,#B8941F)" : "#1e1e2e", border: "none", borderRadius: 8, color: score > 0 ? "#080810" : "#444", fontSize: 13, fontWeight: 600, cursor: score > 0 ? "pointer" : "not-allowed" }}>
+                    {saving ? "Saving…" : "Save Review"}
+                  </button>
+                  {saved && <span style={{ color: "#4a9a4a", fontSize: 12, display: "flex", alignItems: "center", gap: 5 }}><Icon name="check" size={13}/> Saved</span>}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── App Root ─────────────────────────────────────────────────────────────────
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [applicants, setApplicants] = useState([]);
+  const [reviews, setReviews] = useState({});
+  const [reviewers, setReviewers] = useState(DEFAULT_REVIEWERS);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    (async () => {
+      const [a, r, rv] = await Promise.all([storageGet(KEYS.applicants), storageGet(KEYS.reviews), storageGet(KEYS.reviewers)]);
+      if (a) setApplicants(a); if (r) setReviews(r);
+      if (rv) setReviewers(rv); else await storageSet(KEYS.reviewers, DEFAULT_REVIEWERS);
+      setLoading(false);
+    })();
+  }, []);
+
+  if (loading) return <div style={{ minHeight: "100vh", background: "#080810", display: "flex", alignItems: "center", justifyContent: "center" }}><span style={{ color: "#D4AF37", fontSize: 24 }}>✦</span></div>;
+  if (!user) return <LoginScreen reviewers={reviewers} onLogin={setUser} />;
+  if (user.role === "admin") return <AdminPanel applicants={applicants} setApplicants={setApplicants} reviews={reviews} reviewers={reviewers} setReviewers={setReviewers} onLogout={() => setUser(null)} />;
+  return <ReviewerPanel applicants={applicants} reviews={reviews} setReviews={setReviews} currentUser={user} onLogout={() => setUser(null)} />;
+}
